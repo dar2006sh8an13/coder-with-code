@@ -1,5 +1,6 @@
 """Python traceback parser converting untrusted terminal error outputs into structured Pydantic models."""
 
+import os
 from pathlib import Path
 import re
 from typing import List, Optional
@@ -85,6 +86,9 @@ class TracebackParser:
     def _is_workspace_path(self, file_path_str: str) -> bool:
         """Check if file path lies within workspace."""
         try:
+            # Windows drive-letter paths (e.g. C:\...) are absolute external paths even on POSIX
+            if os.name != "nt" and re.match(r"^[a-zA-Z]:[\\/]", file_path_str):
+                return False
             p = Path(file_path_str)
             if not p.is_absolute():
                 p = (self.workspace_root / p).resolve()
