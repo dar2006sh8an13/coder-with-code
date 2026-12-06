@@ -1,19 +1,21 @@
 @echo off
 setlocal
+set "SCRIPT_DIR=%~dp0"
 if /I "%~1"=="vscode" (
-    shift
+    shift /1
     if exist "C:\Users\Darshan P L\AppData\Local\Programs\Microsoft VS Code\bin\code.cmd" (
         "C:\Users\Darshan P L\AppData\Local\Programs\Microsoft VS Code\bin\code.cmd" %*
         goto :eof
     )
 )
 if /I "%~1"=="with" if /I "%~2"=="code" (
-    shift
-    shift
+    shift /1
+    shift /1
 )
 if /I "%~1"=="ag" (
-    shift
+    shift /1
 )
-"%~dp0.venv\Scripts\codeag.exe" %*
+set "PYTHONPATH=%SCRIPT_DIR%;%PYTHONPATH%"
+"%SCRIPT_DIR%.venv\Scripts\python.exe" -m codeagent.main %*
 
 

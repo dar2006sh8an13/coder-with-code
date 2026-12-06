@@ -4,6 +4,7 @@ import json
 import socket
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
 import httpx
@@ -192,6 +193,7 @@ class ToolExecutor:
         tool_names: Optional[list[str]] = None,
         on_status: Optional[Callable[[str, str], None]] = None,
         timeout: Optional[float] = None,
+        max_output_tokens: Optional[int] = None,
     ) -> tuple[str, list[dict[str, Any]]]:
         """Run a multi-step conversation loop allowing Qwen3 to call tools and receive results.
 
@@ -224,6 +226,8 @@ class ToolExecutor:
         options: dict[str, Any] = {}
         if temperature is not None:
             options["temperature"] = temperature
+        if max_output_tokens is not None and max_output_tokens > 0:
+            options["num_predict"] = max_output_tokens
 
         executed_signatures: set[tuple[str, str]] = set()
 
@@ -235,12 +239,48 @@ class ToolExecutor:
                 on_status("Generating", f"Awaiting model output from {model}...")
 
             try:
-                response = client.chat(
-                    model=model,
-                    messages=current_messages,
-                    tools=tools_schema,
-                    options=options or None,
-                )
+                if isinstance(client, OllamaSDKClient):
+                    chat_kwargs: dict[str, Any] = {
+                        "model": model,
+                        "messages": current_messages,
+                        "tools": tools_schema,
+                        "stream": True,
+                        "options": options or None,
+                    }
+                    if "qwen3" in model.lower():
+                        chat_kwargs["think"] = False
+
+                    stream_iter = client.chat(**chat_kwargs)
+                    content_parts: list[str] = []
+                    collected_tool_calls: list[Any] = []
+                    for chunk in stream_iter:
+                        chunk_msg = getattr(chunk, "message", None)
+                        if chunk_msg is None and isinstance(chunk, dict):
+                            chunk_msg = chunk.get("message")
+                        if not chunk_msg:
+                            continue
+                        chunk_content = getattr(chunk_msg, "content", None)
+                        if chunk_content is None and isinstance(chunk_msg, dict):
+                            chunk_content = chunk_msg.get("content")
+                        if chunk_content:
+                            content_parts.append(chunk_content)
+                        chunk_tcs = getattr(chunk_msg, "tool_calls", None)
+                        if chunk_tcs is None and isinstance(chunk_msg, dict):
+                            chunk_tcs = chunk_msg.get("tool_calls")
+                        if chunk_tcs:
+                            collected_tool_calls.extend(chunk_tcs)
+                    msg = SimpleNamespace(
+                        content="".join(content_parts),
+                        tool_calls=collected_tool_calls,
+                    )
+                else:
+                    response = client.chat(
+                        model=model,
+                        messages=current_messages,
+                        tools=tools_schema,
+                        options=options or None,
+                    )
+                    msg = response.message
             except KeyboardInterrupt:
                 if on_status:
                     on_status("Execution failed", "Operation cancelled by user.")
@@ -260,7 +300,6 @@ class ToolExecutor:
                     f"Please verify that Ollama is running ('ollama serve')."
                 ) from exc
 
-            msg = response.message
             tool_calls = getattr(msg, "tool_calls", None)
 
             # Check if model requested tool execution

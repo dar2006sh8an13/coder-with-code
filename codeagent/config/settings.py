@@ -1,17 +1,20 @@
 """Application settings and configuration management using Pydantic Settings."""
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Optional
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_PACKAGE_ENV_FILE = Path(__file__).resolve().parent.parent.parent / ".env"
 
 
 class Settings(BaseSettings):
     """Configuration settings for CodeAgent loaded from environment variables and .env file."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(str(_PACKAGE_ENV_FILE), ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
         populate_by_name=True,

@@ -101,11 +101,12 @@ SYSTEM_CODING_INSTRUCTIONS = (
     "You have access to safe filesystem tools: `create_file`, `read_file`, `edit_file`, `create_directory`.\n\n"
     "CRITICAL CODING INSTRUCTIONS:\n"
     "1. When the user asks you to create, write, generate, or build any code or file, you MUST invoke the `create_file` tool.\n"
-    "2. Provide the exact path and the COMPLETE, fully working content with all HTML, CSS, and JavaScript.\n"
-    "3. Do NOT just output code blocks in markdown text. You must call `create_file` to write the file to disk.\n"
-    "4. For web applications, include modern responsive design, all requested features, and LocalStorage persistence.\n"
-    "5. After creating a file, verify it by calling `read_file` to confirm that the file exists and is populated.\n"
-    "6. Never report completion until the file has been created and verified on disk.\n"
+    "2. For multi-file projects, create ONE file per step using `create_file` rather than generating all files in a single tool call.\n"
+    "3. Provide the exact path and the COMPLETE, fully working content.\n"
+    "4. Do NOT just output code blocks in markdown text. You must call `create_file` to write the file to disk.\n"
+    "5. For web applications, include modern responsive design, all requested features, and LocalStorage or API persistence.\n"
+    "6. After creating files, verify them by calling `read_file` to confirm they exist and are populated.\n"
+    "7. Never report completion until the files have been created and verified on disk.\n"
 )
 
 SYSTEM_STREAMING_CODING_INSTRUCTIONS = (
@@ -2696,7 +2697,7 @@ def interactive_mode(client: LLMClient, model_name: str, settings: Settings) -> 
         if is_coding_request:
             # Compact context to maximize prompt processing speed on local inference
             project_context_text = project_context_bundle.to_prompt_context(max_tokens=300)
-            system_prompt = f"{SYSTEM_STREAMING_CODING_INSTRUCTIONS}\n\nWorkspace Context:\n{project_context_text}" if project_context_text else SYSTEM_STREAMING_CODING_INSTRUCTIONS
+            system_prompt = f"{SYSTEM_CODING_INSTRUCTIONS}\n\nWorkspace Context:\n{project_context_text}" if project_context_text else SYSTEM_CODING_INSTRUCTIONS
         else:
             project_context_text = project_context_bundle.to_prompt_context(max_tokens=2500)
             system_prompt = f"You are Coder with Code, an advanced autonomous AI coding assistant.\n\n{project_context_text}" if project_context_text else None
@@ -2732,44 +2733,25 @@ def interactive_mode(client: LLMClient, model_name: str, settings: Settings) -> 
         relevant_tools: list[str] = []
         if is_coding_request:
             relevant_tools.extend(["create_file", "read_file", "edit_file", "create_directory", "list_directory"])
-        else:
-            if prompt_has_math:
-                relevant_tools.extend(["calculate", "evaluate_expression", "add", "subtract", "multiply", "divide"])
-            if prompt_has_fs:
-                relevant_tools.extend(["create_file", "read_file", "edit_file", "create_directory", "list_directory", "scan_project"])
-            if prompt_has_exec:
-                relevant_tools.extend(["execute_command", "run_python", "run_tests", "install_dependency"])
-            if prompt_has_debug:
-                relevant_tools.extend(["diagnose_error", "retest_code"])
-            if prompt_has_intel:
-                relevant_tools.extend(["search_code", "get_project_architecture", "get_project_memory"])
+        if prompt_has_math:
+            relevant_tools.extend(["calculate", "evaluate_expression", "add", "subtract", "multiply", "divide"])
+        if prompt_has_fs:
+            relevant_tools.extend(["create_file", "read_file", "edit_file", "create_directory", "list_directory", "scan_project"])
+        if prompt_has_exec:
+            relevant_tools.extend(["execute_command", "run_python", "run_tests", "install_dependency"])
+        if prompt_has_debug:
+            relevant_tools.extend(["diagnose_error", "retest_code"])
+        if prompt_has_intel:
+            relevant_tools.extend(["search_code", "get_project_architecture", "get_project_memory"])
 
         focused_tools = list(dict.fromkeys(relevant_tools)) if relevant_tools else None
 
         try:
-            if is_coding_request:
-                # Fast responsive streaming for code generation with automatic file saving
-                render_execution_status("Generating", f"Streaming code synthesis with {active_model}...", console)
-                console.print()
-                assistant_response = streaming_engine.stream_chat(
-                    client=client._client,
-                    messages=fitted_messages,
-                    model=active_model,
-                    temperature=settings.temperature,
-                    max_output_tokens=settings.max_output_tokens,
-                    display=True,
-                    status_message=f"Synthesizing implementation with {active_model}...",
-                )
-                conv_mgr.add_assistant_message(assistant_response)
-                console.print()
-                saved_files = _extract_and_save_code_blocks(user_input, assistant_response, fs_mgr, console)
-                if saved_files:
-                    for sf in saved_files:
-                        render_execution_status("File verified", f"Created and confirmed '{sf}' on disk", console)
-            elif should_use_tools:
+            if is_coding_request or should_use_tools:
                 # Run through tool executor loop with execution lifecycle status
                 tool_timed_out = False
                 final_text = None
+                tool_created_files: list[str] = []
 
                 tool_client = OllamaSDKClient(
                     host=settings.ollama_host,
@@ -2777,7 +2759,10 @@ def interactive_mode(client: LLMClient, model_name: str, settings: Settings) -> 
                 )
 
                 def _on_call(fname: str, fargs: dict):
-                    pass
+                    if fname in ("create_file", "edit_file") and isinstance(fargs, dict):
+                        target = fargs.get("path") or fargs.get("file_path")
+                        if target:
+                            tool_created_files.append(str(target))
 
                 def _status_callback(phase: str, details: str):
                     render_execution_status(phase, details, console)
@@ -2792,6 +2777,7 @@ def interactive_mode(client: LLMClient, model_name: str, settings: Settings) -> 
                         on_tool_call=_on_call,
                         tool_names=focused_tools,
                         on_status=_status_callback,
+                        max_output_tokens=settings.max_output_tokens,
                     )
                 except (OllamaTimeoutError, httpx.TimeoutException, TimeoutError, socket.timeout):
                     tool_timed_out = True
@@ -2821,6 +2807,11 @@ def interactive_mode(client: LLMClient, model_name: str, settings: Settings) -> 
                     console.print()
                     console.print(Markdown(final_text))
                     conv_mgr.add_assistant_message(final_text)
+
+                    if is_coding_request and not tool_created_files:
+                        saved = _extract_and_save_code_blocks(user_input, final_text, fs_mgr, console)
+                        for sf in saved:
+                            render_execution_status("File verified", f"Created and confirmed '{sf}' on disk", console)
 
                     # Post-execution filesystem validation: confirm requested file exists on disk
                     import re
@@ -3000,49 +2991,20 @@ def one_shot_mode(
         relevant_tools_one_shot: list[str] = []
         if is_coding_request:
             relevant_tools_one_shot.extend(["create_file", "read_file", "edit_file", "create_directory", "list_directory"])
-        else:
-            if prompt_has_math:
-                relevant_tools_one_shot.extend(["calculate", "evaluate_expression", "add", "subtract", "multiply", "divide"])
-            if prompt_has_fs:
-                relevant_tools_one_shot.extend(["create_file", "read_file", "edit_file", "create_directory", "list_directory", "scan_project"])
-            if prompt_has_exec:
-                relevant_tools_one_shot.extend(["execute_command", "run_python", "run_tests", "install_dependency"])
-            if prompt_has_debug:
-                relevant_tools_one_shot.extend(["diagnose_error", "retest_code"])
-            if prompt_has_intel:
-                relevant_tools_one_shot.extend(["search_code", "get_project_architecture", "get_project_memory"])
+        if prompt_has_math:
+            relevant_tools_one_shot.extend(["calculate", "evaluate_expression", "add", "subtract", "multiply", "divide"])
+        if prompt_has_fs:
+            relevant_tools_one_shot.extend(["create_file", "read_file", "edit_file", "create_directory", "list_directory", "scan_project"])
+        if prompt_has_exec:
+            relevant_tools_one_shot.extend(["execute_command", "run_python", "run_tests", "install_dependency"])
+        if prompt_has_debug:
+            relevant_tools_one_shot.extend(["diagnose_error", "retest_code"])
+        if prompt_has_intel:
+            relevant_tools_one_shot.extend(["search_code", "get_project_architecture", "get_project_memory"])
 
         focused_tools_one_shot = list(dict.fromkeys(relevant_tools_one_shot)) if relevant_tools_one_shot else None
 
-        if is_coding_request:
-            render_execution_status("Generating", f"Streaming code synthesis with {model_name}...", console)
-            console.print()
-            fs_mgr = FilesystemManager(
-                settings=cfg,
-                write_approval_callback=cli_write_approval,
-                delete_confirmation_callback=cli_delete_confirmation,
-            )
-            streaming_engine = StreamingEngine(console=console)
-            sys_prompt = SYSTEM_STREAMING_CODING_INSTRUCTIONS
-            messages = [
-                {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": clean_prompt},
-            ]
-            assistant_response = streaming_engine.stream_chat(
-                client=client._client,
-                messages=messages,
-                model=model_name,
-                temperature=cfg.temperature,
-                max_output_tokens=cfg.max_output_tokens,
-                display=True,
-                status_message=f"Synthesizing implementation with {model_name}...",
-            )
-            console.print()
-            saved_files = _extract_and_save_code_blocks(clean_prompt, assistant_response, fs_mgr, console)
-            if saved_files:
-                for sf in saved_files:
-                    render_execution_status("File verified", f"Created and confirmed '{sf}' on disk", console)
-        elif should_use_tools:
+        if is_coding_request or should_use_tools:
             fs_mgr = FilesystemManager(
                 settings=cfg,
                 write_approval_callback=cli_write_approval,
@@ -3068,10 +3030,17 @@ def one_shot_mode(
             ]
             tool_timed_out = False
             response = None
+            tool_created_files: list[str] = []
             tool_client = OllamaSDKClient(
                 host=cfg.ollama_host,
                 timeout=max(cfg.tool_call_timeout, 300.0),
             )
+
+            def _on_call_one_shot(fname: str, fargs: dict):
+                if fname in ("create_file", "edit_file") and isinstance(fargs, dict):
+                    target = fargs.get("path") or fargs.get("file_path")
+                    if target:
+                        tool_created_files.append(str(target))
 
             def _status_callback(phase: str, details: str):
                 render_execution_status(phase, details, console)
@@ -3083,8 +3052,10 @@ def one_shot_mode(
                     messages=messages,
                     max_iterations=cfg.max_tool_iterations,
                     temperature=cfg.temperature,
+                    on_tool_call=_on_call_one_shot,
                     tool_names=focused_tools_one_shot,
                     on_status=_status_callback,
+                    max_output_tokens=cfg.max_output_tokens,
                 )
             except (OllamaTimeoutError, httpx.TimeoutException, TimeoutError, socket.timeout):
                 tool_timed_out = True
@@ -3096,6 +3067,7 @@ def one_shot_mode(
                 console.print(
                     f"\n[yellow]Notice: Tool call timed out waiting for {model_name}. Falling back to direct streaming generation...[/yellow]\n"
                 )
+                streaming_engine = StreamingEngine(console=console)
                 assistant_response = streaming_engine.stream_chat(
                     client=client._client,
                     messages=[{"role": "system", "content": sys_prompt}, {"role": "user", "content": clean_prompt}],
@@ -3113,6 +3085,11 @@ def one_shot_mode(
                 console.print()
                 console.print(Markdown(response))
                 console.print()
+
+                if is_coding_request and not tool_created_files:
+                    saved = _extract_and_save_code_blocks(clean_prompt, response, fs_mgr, console)
+                    for sf in saved:
+                        render_execution_status("File verified", f"Created and confirmed '{sf}' on disk", console)
 
                 # Post-execution filesystem validation
                 import re
