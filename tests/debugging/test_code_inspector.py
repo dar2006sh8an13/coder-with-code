@@ -58,5 +58,5 @@ class TestCodeInspector:
         """Reject inspection of files outside workspace root."""
         inspector = CodeInspector(workspace_root=tmp_path)
         with pytest.raises(WorkspaceSecurityError):
-            inspector.inspect_file("..\\..\\secret.py")
+            inspector.inspect_file("../../secret.py")
 

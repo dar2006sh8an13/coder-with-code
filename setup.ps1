@@ -1,10 +1,12 @@
-# Setup Code AG to run with 'code ag' or 'codeag' from any terminal
-$proj = "C:\Users\Darshan P L\Desktop\code AG"
-$venv = "C:\Users\Darshan P L\Desktop\code AG\.venv\Scripts"
+# Setup Coder with Code to run with 'coder with code', 'coder', or 'coderwithcode' from any terminal
+$proj = $PSScriptRoot
+$venv = Join-Path $PSScriptRoot ".venv\Scripts"
+$oldProj = "C:\Users\Darshan P L\Desktop\code AG"
+$oldVenv = "C:\Users\Darshan P L\Desktop\code AG\.venv\Scripts"
 
 # 1. Add to User PATH
 $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-$parts = $userPath -split ';' | Where-Object { $_ -ne '' -and $_ -ne $proj -and $_ -ne $venv }
+$parts = $userPath -split ';' | Where-Object { $_ -ne '' -and $_ -ne $proj -and $_ -ne $venv -and $_ -ne $oldProj -and $_ -ne $oldVenv }
 $newPath = ($proj, $venv + $parts) -join ';'
 [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
 Write-Host "[OK] Added to User PATH: $proj" -ForegroundColor Green

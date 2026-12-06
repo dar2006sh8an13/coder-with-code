@@ -1,5 +1,6 @@
 """Controlled Windows terminal execution for CMD, PowerShell, and direct binary invocation."""
 
+import sys
 from pathlib import Path
 from typing import Optional, Union
 
@@ -57,7 +58,7 @@ class TerminalExecutor:
 
         if shell_type == "cmd":
             cmd_str = command_or_args if isinstance(command_or_args, str) else " ".join(command_or_args)
-            full_args = ["cmd.exe", "/c", cmd_str]
+            full_args = ["cmd.exe", "/c", cmd_str] if sys.platform == "win32" else ["sh", "-c", cmd_str]
         elif shell_type == "powershell":
             ps_cmd = command_or_args if isinstance(command_or_args, str) else " ".join(command_or_args)
             full_args = [
